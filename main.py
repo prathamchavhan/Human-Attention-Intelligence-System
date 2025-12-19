@@ -5,8 +5,8 @@ import numpy as np
 import joblib
 import os
 
-app = FastAPI(title="Human Attention Prediction API")
-
+# ================= APP =================
+app = FastAPI(title="Human Behavior Intelligence API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -15,79 +15,123 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
+# ================= LOAD MODEL =================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-model = joblib.load(os.path.join(BASE_DIR, "models/attention_model.pkl"))
 
+MODEL_PATH = os.path.join(BASE_DIR, "models/attention_model_final.pkl")
+SCALER_PATH = os.path.join(BASE_DIR, "models/scaler.pkl")
 
+attention_model = joblib.load(MODEL_PATH)
+scaler = joblib.load(SCALER_PATH)
+
+# ================= FEATURE ORDER (CRITICAL) =================
+FEATURES = [
+    "avg_key_hold",
+    "tab_switches",
+    "typing_focus_score",
+    "video_focus_score",
+    "interaction_focus_score",
+    "idle_time_seconds",
+    "video_watch_time",
+    "video_pauses",
+    "mouse_activity"
+]
+
+# ================= INPUT SCHEMA =================
 class UserBehavior(BaseModel):
-    screen_time_hours: float
-    app_usage_minutes: float
-    data_usage: float
-    num_apps: int
-    sleep_hours: float
-    stress_level: int
-    physical_activity: int
-    sleep_quality: int
-    depression: int
-    anxiety: int
-    panic_attack: int
-    mental_fatigue: int
+    avg_key_hold: float
+    tab_switches: int
+    typing_focus_score: float
+    video_focus_score: float
+    interaction_focus_score: float
+    idle_time_seconds: float
+    video_watch_time: float
+    video_pauses: int
+    mouse_activity: int
 
-
+# ================= ROOT =================
 @app.get("/")
 def root():
-    return {"status": "Backend running"}
+    return {"status": "Human Behavior Intelligence API running"}
+
+# ================= HELPER FUNCTIONS =================
+def compute_sleep_score(d: UserBehavior):
+    score = (
+        100
+        - d.video_watch_time * 0.08
+        - d.video_pauses * 2
+        - d.idle_time_seconds * 0.1
+    )
+    return max(0, min(100, score))
 
 
+def compute_timepass_score(d: UserBehavior):
+    score = (
+        d.video_watch_time * 0.15
+        + d.tab_switches * 3
+        + (1000 - d.mouse_activity) * 0.02
+    )
+    return max(0, min(100, score))
 
-def generate_suggestions(d: UserBehavior):
+
+def generate_suggestions(attn, sleep, timepass):
     tips = []
 
-    if d.screen_time_hours > 6:
-        tips.append("Reduce daily screen time using Pomodoro or focus blocks.")
+    if attn < 40:
+        tips.append("Low attention detected. Reduce multitasking and use focus sessions.")
 
-    if d.sleep_hours < 7:
-        tips.append("Increase sleep duration to at least 7–8 hours.")
+    if sleep < 50:
+        tips.append("Sleep quality may be affected. Avoid screens before bedtime.")
 
-    if d.stress_level > 6:
-        tips.append("Practice stress-reduction techniques like meditation.")
+    if timepass > 60:
+        tips.append("High distraction detected. Limit entertainment during work hours.")
 
-    if d.mental_fatigue > 4:
-        tips.append("Take regular breaks and avoid multitasking.")
-
-    if d.app_usage_minutes > 180:
-        tips.append("Limit social media and short-form content usage.")
+    if attn >= 70:
+        tips.append("Good focus detected. Maintain your current habits.")
 
     return tips
 
-
-
+# ================= UNIFIED PREDICTION =================
 @app.post("/predict")
-def predict_attention(data: UserBehavior):
-    X = np.array([[
-        data.screen_time_hours,
-        data.app_usage_minutes,
-        data.data_usage,
-        data.num_apps,
-        data.sleep_hours,
-        data.stress_level,
-        data.physical_activity,
-        data.sleep_quality,
-        data.depression,
-        data.anxiety,
-        data.panic_attack,
-        data.mental_fatigue
-    ]])
+def predict(data: UserBehavior):
+    try:
+        # --- Build input vector safely ---
+        X = np.array([[getattr(data, f) for f in FEATURES]])
 
-    score = float(model.predict(X)[0])
+        # --- Scale ---
+        X_scaled = scaler.transform(X)
 
-    return {
-        "attention_score": round(score, 2),
-        "risk_level": (
-            "High" if score < 40 else
-            "Medium" if score < 70 else
-            "Low"
-        ),
-        "suggestions": generate_suggestions(data)
-    }
+        # --- Attention Prediction (ML) ---
+        attention_score = float(attention_model.predict(X_scaled)[0])
+
+        # --- Derived Intelligence ---
+        sleep_score = compute_sleep_score(data)
+        timepass_score = compute_timepass_score(data)
+
+        return {
+            "attention": {
+                "score": round(attention_score, 2),
+                "level": (
+                    "High" if attention_score < 40 else
+                    "Medium" if attention_score < 70 else
+                    "Low"
+                )
+            },
+            "sleep": {
+                "score": round(sleep_score, 2),
+                "status": "Disturbed" if sleep_score < 50 else "Normal"
+            },
+            "timepass": {
+                "score": round(timepass_score, 2),
+                "habit": "Poor" if timepass_score > 60 else "Healthy"
+            },
+            "suggestions": generate_suggestions(
+                attention_score, sleep_score, timepass_score
+            )
+        }
+
+    except Exception as e:
+        return {
+            "error": "Prediction failed",
+            "details": str(e)
+        }
